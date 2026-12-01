@@ -141,6 +141,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
 
       if (authData && authData.user) {
+        // 최초 가입자만 자동 승인, 이후 가입자는 관리자가 직원관리에서 승인해야 로그인 가능
+        // 이미 등록된 매니저(같은 id)는 덮어쓰지 않음 (ignoreDuplicates)
         const { error: profileErr } = await supabase
           .from('Manager')
           .upsert([{
@@ -148,8 +150,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
             name: signUpName.trim(),
             teamId: Number(signUpTeamId),
             isAdmin: isFirstUser,
-            isConfirmed: true
-          }], { onConflict: 'id' });
+            isConfirmed: isFirstUser
+          }], { onConflict: 'id', ignoreDuplicates: true });
 
         if (profileErr) {
           throw profileErr;

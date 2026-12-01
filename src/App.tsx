@@ -46,7 +46,8 @@ import {
   formatForeignerNumber
 } from './utils/supabaseClient';
 import { calculateCombinedRefund } from './utils/combinedTaxCalculator';
-import { loadClientListProgressively, CLIENT_LIST_PAGE_SIZE } from './services/clientListLoader';
+import { syncClientList } from './services/clientListSync';
+import { clearClientListCache } from './services/clientListCache';
 import { withTimeout, TimeoutError } from './utils/withTimeout';
 import {
   REFUND_STATUSES,
@@ -908,6 +909,8 @@ function App() {
         }
       } else if (event === 'SIGNED_OUT') {
         setIsLoggedIn(false);
+        // 공용 PC 대비: 로그아웃 시 PC에 저장된 고객 목록 삭제
+        clearClientListCache();
       }
     });
 
@@ -978,28 +981,15 @@ function App() {
             };
         };
 
-        // 페이지는 도착 순서와 무관하게 원래 순서(최신 등록순) 자리에 넣고, 화면 갱신은 0.5초 단위로 묶어서 반영
-        const pages: Customer[][] = [];
-        let flushTimer: ReturnType<typeof setTimeout> | null = null;
-        const flush = () => {
-          flushTimer = null;
-          if (!cancelled) setCustomers(pages.flat());
-        };
-
-        const result = await loadClientListProgressively((page, rows) => {
-          pages[page] = rows.map((c: any, i: number) => mapClient(c, page * CLIENT_LIST_PAGE_SIZE + i));
-          if (page === 0) flush();
-          else if (!flushTimer) flushTimer = setTimeout(flush, 500);
+        // 캐시가 있으면 즉시 표시 후 변경분만 반영, 없으면 페이지 도착 순서대로 표시 (clientListSync 참고)
+        const result = await syncClientList(rows => {
+          setCustomers(rows.map((c: any, i: number) => mapClient(c, i)));
         }, () => cancelled);
 
-        if (flushTimer) clearTimeout(flushTimer);
-        flush();
-
-        if (!cancelled && result.failedPages.length > 0) {
-          const missing = result.total > result.loaded
-            ? result.total - result.loaded
-            : result.failedPages.length * CLIENT_LIST_PAGE_SIZE;
-          showToast(`서버 응답 지연으로 고객 약 ${missing.toLocaleString()}명을 불러오지 못했습니다. 새로고침해 주세요.`, 'error');
+        if (!cancelled && result.missingCount > 0) {
+          showToast(`서버 응답 지연으로 고객 약 ${result.missingCount.toLocaleString()}명을 불러오지 못했습니다. 새로고침해 주세요.`, 'error');
+        } else if (!cancelled && result.deltaFailed) {
+          showToast('저장된 고객 목록을 표시 중입니다. 최신 변경사항은 새로고침 후 반영됩니다.', 'info');
         }
       } catch (e) {
         console.warn('Supabase fetch catch:', e);

@@ -47,7 +47,7 @@ async function fetchPageWithRetry(page: number): Promise<any[]> {
   }
 }
 
-async function fetchTotalCount(): Promise<number | null> {
+export async function fetchClientTotalCount(): Promise<number | null> {
   try {
     const { count, error } = await supabase
       .from('Client')
@@ -76,7 +76,7 @@ export async function loadClientListProgressively(
   };
 
   const [total, firstPage] = await Promise.all([
-    fetchTotalCount(),
+    fetchClientTotalCount(),
     fetchPageWithRetry(0).catch(err => {
       console.warn('Client 첫 페이지 로드 실패:', err);
       failedPages.push(0);

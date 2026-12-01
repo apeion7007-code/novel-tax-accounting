@@ -790,7 +790,7 @@ export async function deleteClientsFromSupabase(serials: number[]) {
  */
 export async function updateClientManagerInSupabase(serial: number | string, managerName: string, country: string) {
   try {
-    const updatePayload: any = { country };
+    const updatePayload: any = { country, updatedAt: new Date().toISOString() };
 
     // Resolve Team ID from Team table if available
     if (country) {

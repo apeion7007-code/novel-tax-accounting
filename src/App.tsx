@@ -31,8 +31,6 @@ import { ContractTemplateManagerView } from './components/views/ContractTemplate
 import { recalculateYearData } from './utils/taxCalculator';
 import {
   supabase,
-  fetchInitialClientsFromSupabase,
-  fetchAllClientsParallelFromSupabase,
   saveRegistrationToSupabase,
   fetchTeamsFromSupabase,
   fetchManagersFromSupabase,
@@ -48,6 +46,8 @@ import {
   formatForeignerNumber
 } from './utils/supabaseClient';
 import { calculateCombinedRefund } from './utils/combinedTaxCalculator';
+import { loadClientListProgressively, CLIENT_LIST_PAGE_SIZE } from './services/clientListLoader';
+import { withTimeout, TimeoutError } from './utils/withTimeout';
 import {
   REFUND_STATUSES,
   EXCLUDED_REFUND_STATUSES,
@@ -804,14 +804,14 @@ function App() {
   // Listen to Supabase Auth state changes and check session on mount
   useEffect(() => {
     async function checkUserSession() {
-      try {
-        const teamsList = await fetchTeamsFromSupabase();
-        if (teamsList && teamsList.length > 0) {
-          setDbTeams(teamsList);
-        }
-      } catch (err) {
-        console.error('Fetch teams early error:', err);
-      }
+      // 팀 목록은 세션 확인을 막지 않도록 백그라운드로 불러옵니다.
+      fetchTeamsFromSupabase()
+        .then(teamsList => {
+          if (teamsList && teamsList.length > 0) {
+            setDbTeams(teamsList);
+          }
+        })
+        .catch(err => console.error('Fetch teams early error:', err));
 
       // Check if client is accessing via consent URL
       const params = new URLSearchParams(window.location.search);
@@ -833,13 +833,19 @@ function App() {
       }
 
       try {
-        const { data: { session } } = await supabase.auth.getSession();
+        // 서버가 응답하지 않아도 "보안 인증 세션 확인" 화면에 무한정 멈추지 않도록 시간 제한
+        const SESSION_CHECK_TIMEOUT_MS = 20000;
+        const { data: { session } } = await withTimeout(supabase.auth.getSession(), SESSION_CHECK_TIMEOUT_MS, '세션 확인');
         if (session && session.user) {
-          const { data: managerData, error: managerErr } = await supabase
-            .from('Manager')
-            .select('*')
-            .eq('id', session.user.id)
-            .single();
+          const { data: managerData, error: managerErr } = await withTimeout(
+            supabase
+              .from('Manager')
+              .select('*')
+              .eq('id', session.user.id)
+              .single(),
+            SESSION_CHECK_TIMEOUT_MS,
+            '매니저 정보 확인'
+          );
 
           if (!managerErr && managerData) {
             if (managerData.isConfirmed) {
@@ -867,6 +873,9 @@ function App() {
         }
       } catch (err) {
         console.error('Session check error:', err);
+        if (err instanceof TimeoutError) {
+          showToast('서버 응답이 지연되고 있습니다. 잠시 후 새로고침하거나 다시 로그인해 주세요.', 'error');
+        }
       } finally {
         setIsSessionChecking(false);
       }
@@ -907,13 +916,14 @@ function App() {
     };
   }, []);
 
-  // Load Supabase initial data with ultra-fast 2-stage parallel streaming & dynamic staff mapping
+  // Load Supabase data progressively: 첫 페이지 즉시 표시 → 나머지 페이지 도착 순서대로 누적 (dynamic staff mapping)
   useEffect(() => {
     if (!isLoggedIn) return;
+    let cancelled = false;
     async function loadSupabaseData() {
       try {
-        const teams = await fetchTeamsFromSupabase();
-        const mgrs = await fetchManagersFromSupabase();
+        const [teams, mgrs] = await Promise.all([fetchTeamsFromSupabase(), fetchManagersFromSupabase()]);
+        if (cancelled) return;
         setDbTeams(teams);
         setDbManagers(mgrs);
 
@@ -921,10 +931,7 @@ function App() {
         const mgrTeamMap = new Map((mgrs || []).map((m: any) => [m.id, m.teamId]));
         const teamMap = new Map((teams || []).map((t: any) => [t.id, t.name ? t.name.trim() : '']));
 
-        // Stage 1: Ultra-fast initial load (first 500 recent items in ~0.2s)
-        const initialClients = await fetchInitialClientsFromSupabase();
-        if (initialClients && initialClients.length > 0) {
-          const mappedInitial: Customer[] = initialClients.map((c: any, idx: number) => {
+        const mapClient = (c: any, idx: number): Customer => {
             const registeredDate = c.createdAt
               ? new Date(c.createdAt).toLocaleDateString('ko-KR', { year: '2-digit', month: 'numeric', day: 'numeric' })
               : '26. 7. 15.';
@@ -969,68 +976,39 @@ function App() {
               visaExpireDate: c.visaExpireDate || '',
               isNextYearApply: c.isNextYearApply || false
             };
-          });
+        };
 
-          setCustomers(mappedInitial);
-        }
+        // 페이지는 도착 순서와 무관하게 원래 순서(최신 등록순) 자리에 넣고, 화면 갱신은 0.5초 단위로 묶어서 반영
+        const pages: Customer[][] = [];
+        let flushTimer: ReturnType<typeof setTimeout> | null = null;
+        const flush = () => {
+          flushTimer = null;
+          if (!cancelled) setCustomers(pages.flat());
+        };
 
-        // Stage 2: Parallel background load for ALL 24,634+ records (~1.8s)
-        const allClients = await fetchAllClientsParallelFromSupabase();
-        if (allClients && allClients.length > 0) {
-          const mappedAll: Customer[] = allClients.map((c: any, idx: number) => {
-            const registeredDate = c.createdAt
-              ? new Date(c.createdAt).toLocaleDateString('ko-KR', { year: '2-digit', month: 'numeric', day: 'numeric' })
-              : '26. 7. 15.';
+        const result = await loadClientListProgressively((page, rows) => {
+          pages[page] = rows.map((c: any, i: number) => mapClient(c, page * CLIENT_LIST_PAGE_SIZE + i));
+          if (page === 0) flush();
+          else if (!flushTimer) flushTimer = setTimeout(flush, 500);
+        }, () => cancelled);
 
-            const parseDate = (val: any) => {
-              if (!val || val === '-' || val === '') return '-';
-              const s = String(val);
-              if (s.includes('T')) return s.split('T')[0];
-              return s;
-            };
+        if (flushTimer) clearTimeout(flushTimer);
+        flush();
 
-            const resolvedTeamId = c.teamId || (c.managerId ? mgrTeamMap.get(c.managerId) : null);
-            const resolvedTeamName = (resolvedTeamId ? teamMap.get(resolvedTeamId) : '') || '';
-            const cleanTeamName = resolvedTeamName.replace(/팀$/, '').trim();
-            const nat = (c.country && c.country.trim() !== '')
-              ? c.country
-              : (cleanTeamName !== '관리자' && cleanTeamName !== '' ? cleanTeamName : '인도네시아');
-            const resolvedMgr = (c.managerId ? mgrMap.get(c.managerId) : '') || c.managerName || '관리자';
-
-            return {
-              id: c.serial || (25000 + idx),
-              uuid: c.id,
-              managerId: c.managerId,
-              registeredDate,
-              nationality: nat,
-              name: c.name || '미상',
-              birthDate: c.regNum || '-',
-              visa: c.visa || 'E9',
-              companyName: c.company || c.companyName || c.workPlace || (Array.isArray(c.years) && c.years[0]?.workPlace) || '-',
-              refundStatus: normalizeRefundStatus(c.paybackProgress || c.status || c.refundStatus || '◎경정상담중'),
-              submissionStatus: c.taxReductionProgress || c.taxReductionSubmissionStatus || c.taxReductionStatus || c.deductionStatus || c.submissionStatus || '-',
-              monthlyRent: (c.isMonthlyTenant || c.isMonthlyRent === true || c.isMonthlyRent === '가' || c.isMonthlyRent === '예') ? '예' : '아니오',
-              claimDate: parseDate(c.rectificationRequestDate || c.claimDate || c.rectificationDate),
-              additionalApplyDate: parseDate(c.additionalApplyDate),
-              additionalPerformance: c.fee_performance || 0,
-              managerCountry: (cleanTeamName && cleanTeamName !== '관리자' && cleanTeamName !== '') ? cleanTeamName : nat,
-              managerName: resolvedMgr,
-              phone: c.phone || '',
-              consentStatus: c.consentStatus || '대기',
-              arcImageUrl: c.arcImageUrl || '',
-              signatureImageUrl: c.signatureImageUrl || '',
-              visaExpireDate: c.visaExpireDate || '',
-              isNextYearApply: c.isNextYearApply || false
-            };
-          });
-
-          setCustomers(mappedAll);
+        if (!cancelled && result.failedPages.length > 0) {
+          const missing = result.total > result.loaded
+            ? result.total - result.loaded
+            : result.failedPages.length * CLIENT_LIST_PAGE_SIZE;
+          showToast(`서버 응답 지연으로 고객 약 ${missing.toLocaleString()}명을 불러오지 못했습니다. 새로고침해 주세요.`, 'error');
         }
       } catch (e) {
         console.warn('Supabase fetch catch:', e);
       }
     }
     loadSupabaseData();
+    return () => {
+      cancelled = true;
+    };
   }, [isLoggedIn]);
 
   // Sync URL path country code to pathCountry state dynamically

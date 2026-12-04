@@ -68,7 +68,7 @@ export const GlobalCustomerSearchModal: React.FC<GlobalCustomerSearchModalProps>
   const performSearch = async (searchTerm: string) => {
     const trimmed = searchTerm.trim();
     if (!trimmed) {
-      setSearchError('검색어(고객명, 전화번호, 생년월일 또는 번호)를 입력해 주세요.');
+      setSearchError('검색어(고객명, 회사명, 전화번호, 외국인등록번호 또는 번호)를 입력해 주세요.');
       return;
     }
 
@@ -321,7 +321,7 @@ export const GlobalCustomerSearchModal: React.FC<GlobalCustomerSearchModalProps>
                 type="text"
                 value={keyword}
                 onChange={e => setKeyword(e.target.value)}
-                placeholder="고객 이름, 전화번호(-없이 가능), 주민/외국인번호, 고유번호 입력"
+                placeholder="고객 이름, 회사명, 전화번호, 외국인등록번호(-없이 가능), 고유번호 입력"
                 style={{
                   width: '100%',
                   height: '44px',

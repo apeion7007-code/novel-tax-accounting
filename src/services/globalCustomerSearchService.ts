@@ -62,27 +62,38 @@ export async function searchCustomersGlobally(
     const isNumeric = /^\d+$/.test(cleanKeyword);
 
     // Supabase or 쿼리 생성
-    // 이름 매칭, 전화번호 매칭, 주민/외국인번호 매칭
+    // 이름, 회사명, 전화번호, 주민/외국인번호 매칭
+    // 값은 큰따옴표로 감싸서 "(주)"·쉼표가 들어간 회사명도 or 구문이 깨지지 않게 함
+    const contains = (column: string, value: string) =>
+      `${column}.ilike."%${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}%"`;
+
     const orConditions: string[] = [
-      `name.ilike.%${cleanKeyword}%`,
-      `phone.ilike.%${cleanKeyword}%`,
-      `regNum.ilike.%${cleanKeyword}%`
+      contains('name', cleanKeyword),
+      contains('company', cleanKeyword),
+      contains('phone', cleanKeyword),
+      contains('regNum', cleanKeyword)
     ];
 
-    if (isNumeric) {
+    // 고유번호(serial)는 integer 범위 → 13자리 외국인등록번호 등 긴 숫자를 넣으면 쿼리 전체가 오류나므로 9자리까지만
+    if (isNumeric && cleanKeyword.length <= 9) {
       orConditions.push(`serial.eq.${parseInt(cleanKeyword, 10)}`);
     }
 
     if (digitsOnly.length >= 4 && digitsOnly !== cleanKeyword) {
-      orConditions.push(`phone.ilike.%${digitsOnly}%`);
-      orConditions.push(`regNum.ilike.%${digitsOnly}%`);
+      orConditions.push(contains('phone', digitsOnly));
+      orConditions.push(contains('regNum', digitsOnly));
+    }
+
+    // 외국인등록번호가 "851010-5620027"처럼 하이픈 포함으로 저장된 고객도 숫자만 입력해서 찾을 수 있게 함
+    if (digitsOnly.length >= 7) {
+      orConditions.push(contains('regNum', `${digitsOnly.slice(0, 6)}-${digitsOnly.slice(6)}`));
     }
 
     const { data: clientRows, error: searchErr } = await supabase
       .from('Client')
       .select('*')
       .or(orConditions.join(','))
-      .limit(50);
+      .limit(100);
 
     if (searchErr) {
       console.error('Global search error:', searchErr);

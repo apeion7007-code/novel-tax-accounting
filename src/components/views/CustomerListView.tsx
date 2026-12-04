@@ -204,7 +204,7 @@ export const CustomerListView: React.FC<CustomerListViewProps> = ({
               type="text"
               className="form-control"
               style={{ paddingLeft: '34px', width: '240px', height: '38px' }}
-              placeholder="이름, 회사명, 연락처 검색"
+              placeholder="이름, 회사명, 연락처, 등록번호 검색"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />

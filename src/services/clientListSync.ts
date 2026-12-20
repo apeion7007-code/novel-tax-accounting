@@ -47,14 +47,14 @@ function mergeRows(base: any[], changed: any[]): any[] {
 /** 서버에서 전체 목록을 받아 캐시에 저장. onProgress가 있으면 페이지 도착마다 중간 결과 전달 */
 async function fullSync(
   isCancelled: () => boolean,
-  onProgress?: (rows: any[]) => void
-): Promise<{ rows: any[]; missingCount: number }> {
+  onProgress?: (rows: any[], snapshotAt: number) => void
+): Promise<{ rows: any[]; missingCount: number; startedAt: number }> {
   const startedAt = Date.now();
   const pages: any[][] = [];
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   const flush = () => {
     flushTimer = null;
-    if (onProgress && !isCancelled()) onProgress(pages.flat());
+    if (onProgress && !isCancelled()) onProgress(pages.flat(), startedAt);
   };
 
   const result = await loadClientListProgressively((page, rows) => {
@@ -74,37 +74,39 @@ async function fullSync(
   if (missingCount === 0 && !isCancelled()) {
     await writeClientListCache({ columns: CLIENT_LIST_COLUMNS, rows, syncedAt: startedAt, fullSyncedAt: startedAt });
   }
-  return { rows, missingCount };
+  return { rows, missingCount, startedAt };
 }
 
 /**
  * 고객 목록 동기화.
  * - 캐시가 있으면: 즉시 캐시 표시 → 변경분만 받아 반영 → (건수 불일치·6시간 경과 시) 백그라운드 전체 재동기화
  * - 캐시가 없으면: 페이지 도착 순서대로 표시하며 전체 로드 후 캐시 저장
+ * onRows의 snapshotAt: 그 목록을 서버에서 조회하기 시작한 시각. 이후에 직원이 바꾼 내용은
+ * 목록에 빠져 있을 수 있으므로 화면 쪽에서 덮어쓰지 않도록 보호합니다 (clientListLocalEdits 참고).
  */
 export async function syncClientList(
-  onRows: (rows: any[]) => void,
+  onRows: (rows: any[], snapshotAt: number) => void,
   isCancelled: () => boolean = () => false
 ): Promise<ClientListSyncResult> {
-  const emit = (rows: any[]) => {
-    if (!isCancelled()) onRows(rows);
+  const emit = (rows: any[], snapshotAt: number) => {
+    if (!isCancelled()) onRows(rows, snapshotAt);
   };
 
   const cached = await readClientListCache(CLIENT_LIST_COLUMNS);
   if (!cached) {
-    const { rows, missingCount } = await fullSync(isCancelled, emit);
-    emit(rows);
+    const { rows, missingCount, startedAt } = await fullSync(isCancelled, emit);
+    emit(rows, startedAt);
     return { missingCount, deltaFailed: false };
   }
 
-  emit(cached.rows);
+  emit(cached.rows, cached.syncedAt);
 
   const startedAt = Date.now();
   try {
     const [changed, total] = await Promise.all([fetchChangedClients(cached.syncedAt), fetchClientTotalCount()]);
     if (isCancelled()) return { missingCount: 0, deltaFailed: false };
     const rows = mergeRows(cached.rows, changed);
-    if (changed.length > 0) emit(rows);
+    if (changed.length > 0) emit(rows, startedAt);
     await writeClientListCache({ ...cached, rows, syncedAt: startedAt });
 
     // 건수가 다르면(다른 직원이 삭제 등) 또는 6시간이 지났으면 전체 재동기화
@@ -117,6 +119,6 @@ export async function syncClientList(
 
   // 백그라운드 전체 재동기화: 화면은 현재 목록을 유지하다가 빠짐없이 받아졌을 때만 교체
   const full = await fullSync(isCancelled);
-  if (full.missingCount === 0) emit(full.rows);
+  if (full.missingCount === 0) emit(full.rows, full.startedAt);
   return { missingCount: 0, deltaFailed: false };
 }

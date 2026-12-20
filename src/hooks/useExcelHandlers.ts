@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs/dist/exceljs.min.js';
 import { generateConsolidatedExcel } from '../utils/excelGenerator';
 import { calculateCombinedRefund } from '../utils/combinedTaxCalculator';
+import { resolveReductionPeriod } from '../utils/taxReductionPeriod';
 
 export function useExcelHandlers(
   regForm: any,
@@ -64,25 +65,8 @@ export function useExcelHandlers(
       }
 
       // 2. Resolve Reduction Start & End Date
-      let reductionStart = '';
-      let reductionEnd = '';
-      if (regForm.residentAddress) {
-        const empParts = regForm.residentAddress.split('-');
-        if (empParts.length === 3) {
-          const empYear = Number(empParts[0]);
-          const empMonth = Number(empParts[1]);
-          reductionStart = regForm.residentAddress; // 시작일은 취업일 그 자체
-          const endMonthDate = new Date(empYear + 5, empMonth, 0); // 5년 후 취업월의 말일
-          const ey = endMonthDate.getFullYear();
-          const em = String(endMonthDate.getMonth() + 1).padStart(2, '0');
-          const ed = String(endMonthDate.getDate()).padStart(2, '0');
-          reductionEnd = `${ey}-${em}-${ed}`;
-        }
-      }
-      if (!reductionStart) {
-        reductionStart = regForm.taxReductionApplyDateStart || '';
-        reductionEnd = regForm.taxReductionApplyDateEnd || '';
-      }
+      // 입력된 감면기간 우선(이직자는 최초 신청서 기간 유지), 없으면 취업일 기준 계산
+      const { start: reductionStart, end: reductionEnd } = resolveReductionPeriod(regForm);
 
       // 3. Resolve Company Details (Last/Recent Active Employer)
       let companyName = '';

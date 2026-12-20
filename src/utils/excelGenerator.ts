@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs/dist/exceljs.min.js';
 import JSZip from 'jszip';
 import { calculateCombinedRefund } from './combinedTaxCalculator';
+import { resolveReductionPeriod } from './taxReductionPeriod';
 
 import type { RegistrationForm } from '../types/tax';
 
@@ -376,20 +377,8 @@ export const generateConsolidatedExcel = async (
       // 근무기간 및 감면기간 동적 기입 (Row 9, Col 7~21: 근무기간 / Col 28~38: 감면기간)
       writeRange(dedSheet, 9, 9, 7, 21, `${yr}.01.01~${yr}.12.31`);
 
-      let reductionStart = regForm.taxReductionApplyDateStart || '';
-      let reductionEnd = regForm.taxReductionApplyDateEnd || '';
-      if (!reductionStart && regForm.residentAddress) {
-        const empParts = regForm.residentAddress.split('-');
-        if (empParts.length === 3) {
-          const empDateObj = new Date(Number(empParts[0]), Number(empParts[1]) - 1, Number(empParts[2]));
-          const nextMonth = new Date(empDateObj.getFullYear(), empDateObj.getMonth() + 1, 1);
-          const y = nextMonth.getFullYear();
-          const m = String(nextMonth.getMonth() + 1).padStart(2, '0');
-          reductionStart = `${y}-${m}-01`;
-          const endMonth = new Date(y + 5, nextMonth.getMonth(), 0);
-          reductionEnd = `${endMonth.getFullYear()}-${String(endMonth.getMonth() + 1).padStart(2, '0')}-${String(endMonth.getDate()).padStart(2, '0')}`;
-        }
-      }
+      // 입력된 감면기간 우선, 없으면 취업일 기준 계산 (시작=취업일, 종료=5년 뒤 취업월 말일)
+      const { start: reductionStart, end: reductionEnd } = resolveReductionPeriod(regForm);
       if (reductionStart && reductionEnd) {
         const formattedStart = cleanAndFormatDate(reductionStart);
         const formattedEnd = cleanAndFormatDate(reductionEnd);
@@ -591,25 +580,8 @@ export const generateConsolidatedExcel = async (
       }
     }
 
-    let reductionStart = '';
-    let reductionEnd = '';
-    if (regForm.residentAddress) {
-      const empParts = regForm.residentAddress.split('-');
-      if (empParts.length === 3) {
-        const empYear = Number(empParts[0]);
-        const empMonth = Number(empParts[1]);
-        reductionStart = regForm.residentAddress; // 시작일은 취업일 그 자체
-        const endMonthDate = new Date(empYear + 5, empMonth, 0); // 5년 후 취업월의 말일
-        const ey = endMonthDate.getFullYear();
-        const em = String(endMonthDate.getMonth() + 1).padStart(2, '0');
-        const ed = String(endMonthDate.getDate()).padStart(2, '0');
-        reductionEnd = `${ey}-${em}-${ed}`;
-      }
-    }
-    if (!reductionStart) {
-      reductionStart = regForm.taxReductionApplyDateStart || '';
-      reductionEnd = regForm.taxReductionApplyDateEnd || '';
-    }
+    // 입력된 감면기간 우선(이직자는 최초 신청서 기간 유지), 없으면 취업일 기준 계산
+    const { start: reductionStart, end: reductionEnd } = resolveReductionPeriod(regForm);
 
     // 5. Force column widths to prevent text wrapping/cutting off
     smeSheet.getColumn('A').width = 9.5;

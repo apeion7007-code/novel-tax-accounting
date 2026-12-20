@@ -58,9 +58,28 @@ export async function writeClientListCache(record: ClientListCacheRecord): Promi
   }
 }
 
+/** 목록 외 보조 데이터(예: 직원이 직접 수정한 고객 기록)를 같은 저장소에 읽고 쓰기 */
+export async function readCacheEntry<T>(key: string): Promise<T | undefined> {
+  try {
+    return await run<T | undefined>('readonly', store => store.get(key));
+  } catch (err) {
+    console.warn(`캐시 항목(${key}) 읽기 실패:`, err);
+    return undefined;
+  }
+}
+
+export async function writeCacheEntry(key: string, value: unknown): Promise<void> {
+  try {
+    await run('readwrite', store => store.put(value, key));
+  } catch (err) {
+    console.warn(`캐시 항목(${key}) 저장 실패:`, err);
+  }
+}
+
+/** 로그아웃 시 고객 목록과 보조 데이터를 모두 삭제 */
 export async function clearClientListCache(): Promise<void> {
   try {
-    await run('readwrite', store => store.delete(RECORD_KEY));
+    await run('readwrite', store => store.clear());
   } catch (err) {
     console.warn('고객 목록 캐시 삭제 실패:', err);
   }

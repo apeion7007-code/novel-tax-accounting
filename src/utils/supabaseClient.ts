@@ -86,6 +86,11 @@ function cleanNum(val: any): number {
   return isNaN(parsed) ? 0 : parsed;
 }
 export async function saveRegistrationToSupabase(regForm: any, pdfFileObjects: Record<string, File | null>) {
+  // 중간 단계(연도별 데이터 등)에서 실패해도 이미 DB에 들어간 고객 정보는 화면에 알려 주어,
+  // 다시 저장할 때 새 고객으로 중복 등록되지 않고 이어서 저장되게 함
+  let savedClientId: string | null = null;
+  let savedSerial: number | null = null;
+  const updatedYearIdsMap: Record<string, any> = {};
   try {
     // 1. 신규 등록 시 배정할 담당 매니저 조회
     let dbManagerId: string | null = regForm.managerId || null;
@@ -337,6 +342,8 @@ export async function saveRegistrationToSupabase(regForm: any, pdfFileObjects: R
       } else if (newClient) {
         clientId = newClient.id;
         newClientSerial = newClient.serial;
+        savedClientId = newClient.id;
+        savedSerial = newClient.serial;
       }
     }
 
@@ -360,7 +367,6 @@ export async function saveRegistrationToSupabase(regForm: any, pdfFileObjects: R
     }
 
     // Map of client-side ID to DB ID for newly inserted rows
-    const updatedYearIdsMap: Record<string, any> = {};
 
     // 2. Pre-process Freelancer Data
     const freelancerPayloadsMap: Record<string, any> = {};
@@ -607,7 +613,8 @@ export async function saveRegistrationToSupabase(regForm: any, pdfFileObjects: R
     };
   } catch (err) {
     console.error('saveRegistrationToSupabase Exception:', err);
-    return { success: false, error: err };
+    // savedClientId가 있으면: 고객 기본정보는 신규 등록됨 → 화면이 이 고객으로 이어서 저장하도록 전달
+    return { success: false, error: err, clientId: savedClientId, serial: savedSerial, updatedYearIdsMap };
   }
 }
 

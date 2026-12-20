@@ -2,6 +2,7 @@ import React from 'react';
 import { Filter, RotateCcw, Search, Plus, Trash2, FileSpreadsheet, Download, X, AlertTriangle, Clock, ChevronDown, Database } from 'lucide-react';
 import type { Customer } from '../../App';
 import { EXCLUDED_REFUND_STATUSES } from '../../constants/refundStatus';
+import { formatRegNumForDisplay } from '../../utils/formatRegNumForDisplay';
 
 
 
@@ -610,7 +611,7 @@ export const CustomerListView: React.FC<CustomerListViewProps> = ({
                         {customer.isNextYearApply && <span style={{ color: '#eab308', marginRight: '4px' }} title={`${new Date().getFullYear() + 1}년 접수대상`}>⭐</span>}
                         {customer.name}
                       </td>
-                      <td>{customer.birthDate}</td>
+                      <td>{formatRegNumForDisplay(customer.birthDate)}</td>
                       <td>{customer.visa}</td>
                       <td>{customer.companyName}</td>
                       <td>

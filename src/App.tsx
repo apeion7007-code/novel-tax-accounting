@@ -1,7 +1,8 @@
 import { useExcelHandlers } from './hooks/useExcelHandlers';
 import { usePdfHandlers } from './hooks/usePdfHandlers';
 import { useLatestRequestGuard } from './hooks/useLatestRequestGuard';
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import type { SetStateAction } from 'react';
 import {
   Users,
   UserCheck,
@@ -48,6 +49,9 @@ import {
 import { calculateCombinedRefund } from './utils/combinedTaxCalculator';
 import { syncClientList } from './services/clientListSync';
 import { clearClientListCache } from './services/clientListCache';
+import { applyLocalEdits, clearLocalEdits, loadLocalEdits, recordLocalChanges } from './services/clientListLocalEdits';
+import { useAutoReductionPeriod } from './hooks/useAutoReductionPeriod';
+import { askDuplicateDecision, findClientsByRegNum } from './services/duplicateClientCheck';
 import { withTimeout, TimeoutError } from './utils/withTimeout';
 import {
   REFUND_STATUSES,
@@ -361,6 +365,19 @@ function App() {
       managerName: '아드난',
     },
   ]);
+
+  // 직원 조작(상태·담당자 변경, 등록, 삭제)으로 목록을 바꿀 때 사용: 바뀐 고객을 기록해 두어
+  // 백그라운드 동기화가 오래된 목록으로 덮어쓰지 않게 함 (서버 동기화 결과는 setCustomers 직접 사용)
+  const updateCustomersLocally = useCallback((action: SetStateAction<Customer[]>) => {
+    setCustomers(prev => {
+      const next = typeof action === 'function' ? action(prev) : action;
+      recordLocalChanges(prev, next);
+      return next;
+    });
+  }, []);
+
+  // 고객 저장 진행 중 여부 (연속 클릭으로 저장이 두 번 실행되는 것 방지)
+  const isSavingRegistrationRef = useRef(false);
 
   // Staff State
   const [managers] = useState<Manager[]>([
@@ -909,7 +926,8 @@ function App() {
         }
       } else if (event === 'SIGNED_OUT') {
         setIsLoggedIn(false);
-        // 공용 PC 대비: 로그아웃 시 PC에 저장된 고객 목록 삭제
+        // 공용 PC 대비: 로그아웃 시 PC에 저장된 고객 목록·수정 기록 삭제
+        clearLocalEdits();
         clearClientListCache();
       }
     });
@@ -925,7 +943,7 @@ function App() {
     let cancelled = false;
     async function loadSupabaseData() {
       try {
-        const [teams, mgrs] = await Promise.all([fetchTeamsFromSupabase(), fetchManagersFromSupabase()]);
+        const [teams, mgrs] = await Promise.all([fetchTeamsFromSupabase(), fetchManagersFromSupabase(), loadLocalEdits()]);
         if (cancelled) return;
         setDbTeams(teams);
         setDbManagers(mgrs);
@@ -982,8 +1000,9 @@ function App() {
         };
 
         // 캐시가 있으면 즉시 표시 후 변경분만 반영, 없으면 페이지 도착 순서대로 표시 (clientListSync 참고)
-        const result = await syncClientList(rows => {
-          setCustomers(rows.map((c: any, i: number) => mapClient(c, i)));
+        // 받은 목록보다 나중에 이 PC에서 바꾼 고객은 바꾼 값을 유지 (clientListLocalEdits 참고)
+        const result = await syncClientList((rows, snapshotAt) => {
+          setCustomers(applyLocalEdits(rows.map((c: any, i: number) => mapClient(c, i)), snapshotAt));
         }, () => cancelled);
 
         if (!cancelled && result.missingCount > 0) {
@@ -1319,6 +1338,9 @@ function App() {
     regForm.rentAllHouseholdsNoHouse,
     regForm.monthlyRentFee
   ]);
+
+  // 취업일 입력 시 비어 있는 "기존 감면명세서 적용기간"을 자동으로 채움 (시작=취업일, 종료=5년 뒤 취업월 말일)
+  useAutoReductionPeriod(regForm.residentAddress, setRegForm);
 
   // Redirect regular managers away from dashboard if they somehow access it
   useEffect(() => {
@@ -1737,7 +1759,7 @@ function App() {
     const matchedTeam = dbTeams.find(t => t.id === dbMgr?.teamId);
     const matchedCountry = matchedTeam?.name ? matchedTeam.name.replace(/팀$/, '').trim() : (customer ? customer.nationality : '베트남');
 
-    setCustomers(prev =>
+    updateCustomersLocally(prev =>
       prev.map(c =>
         c.id === customerId
           ? {
@@ -1777,7 +1799,7 @@ function App() {
       showToast(`${customer.name}님의 담당자 정보를 DB에 저장 중입니다...`, 'info');
       const res = await updateClientManagerInSupabase(customer.id, targetManager, targetCountry);
       if (res.success) {
-        setCustomers(prev =>
+        updateCustomersLocally(prev =>
           prev.map(c =>
             c.id === customerId
               ? {
@@ -2379,7 +2401,7 @@ function App() {
     }
     if (window.confirm(`선택한 ${selectedIds.length}건의 데이터를 정말 삭제하시겠습니까?`)) {
       const targetIds = [...selectedIds];
-      setCustomers(prev => prev.filter(c => !targetIds.includes(c.id)));
+      updateCustomersLocally(prev => prev.filter(c => !targetIds.includes(c.id)));
       setSelectedIds([]);
       showToast('선택한 고객 데이터를 삭제하는 중입니다...', 'info');
       await deleteClientsFromSupabase(targetIds);
@@ -2424,7 +2446,18 @@ function App() {
   };
 
   // Save complex registration form
+  // 저장 버튼을 순간적으로 두 번 눌러도 저장이 한 번만 실행되도록 잠금 (더블클릭 중복 등록 방지)
   const handleSaveRegistration = async () => {
+    if (isSavingRegistrationRef.current) return;
+    isSavingRegistrationRef.current = true;
+    try {
+      await runSaveRegistration();
+    } finally {
+      isSavingRegistrationRef.current = false;
+    }
+  };
+
+  const runSaveRegistration = async () => {
     if (!regForm.name) {
       showToast('신청인 이름은 필수입니다.', 'error');
       return;
@@ -2434,6 +2467,25 @@ function App() {
       const confirmSave = window.confirm(`⚠️ 현재 작업 중인 경로(팀 영역)는 [${pathCountry}]입니다. 저장하려는 고객의 국적은 [${regForm.nationality}]입니다. 이 국적으로 저장을 계속 진행하시겠습니까?`);
       if (!confirmSave) {
         return;
+      }
+    }
+
+    // 신규 등록이면 같은 외국인등록번호의 기존 고객이 있는지 먼저 확인 (나중에 다시 등록하는 중복 방지)
+    if (!regForm.clientId) {
+      const matches = await findClientsByRegNum(regForm.foreignerNumber || '');
+      if (matches === null) {
+        showToast('서버 지연으로 중복 고객 확인을 하지 못했습니다. 저장은 계속 진행합니다.', 'info');
+      } else if (matches.length > 0) {
+        const decision = askDuplicateDecision(
+          matches,
+          managerId => dbManagers.find(m => m.id === managerId)?.name || '미지정'
+        );
+        if (decision === 'cancel') return;
+        if (decision === 'open-existing') {
+          const target = matches[0];
+          handleOpenCustomerRegistration({ id: target.serial, uuid: target.id, name: target.name } as Customer);
+          return;
+        }
       }
     }
 
@@ -2506,11 +2558,12 @@ function App() {
           isNextYearApply: regForm.isNextYearApply
         };
 
-        if (isUpdate) {
-          setCustomers(prev => prev.map(c => c.id === regForm.serial ? savedCustomerItem : c));
-        } else {
-          setCustomers(prev => [savedCustomerItem, ...prev]);
-        }
+        // 업데이트라도 목록에 아직 없으면(직전 저장이 중간에 실패한 신규 고객) 맨 앞에 추가
+        updateCustomersLocally(prev =>
+          isUpdate && prev.some(c => c.id === regForm.serial)
+            ? prev.map(c => c.id === regForm.serial ? savedCustomerItem : c)
+            : [savedCustomerItem, ...prev]
+        );
 
         // Update temp IDs with real DB IDs, clear deletedYearIds, and update serial/clientId
         setRegForm(prev => {
@@ -2551,6 +2604,21 @@ function App() {
         const errDetails = errObj.details || '없음';
         const errHint = errObj.hint || '없음';
 
+        // 고객 기본정보는 이미 신규 등록된 경우: 그 고객 번호를 기억해 두어 다시 저장 시 이어서 저장 (중복 등록 방지)
+        const partialClientId: string | null = (res as any).clientId || null;
+        const partialSerial: number | null = (res as any).serial || null;
+        if (!regForm.clientId && partialClientId) {
+          const partialYearIds: Record<string, any> = (res as any).updatedYearIdsMap || {};
+          setRegForm(prev => ({
+            ...prev,
+            clientId: partialClientId,
+            serial: partialSerial || prev.serial,
+            years: (prev.years || []).map((y: any) =>
+              partialYearIds[y.id] ? { ...y, id: String(partialYearIds[y.id]) } : y
+            )
+          }));
+        }
+
         setSaveSyncModalState({
           isOpen: true,
           status: 'error',
@@ -2570,7 +2638,10 @@ function App() {
           "- 외국인 등록번호: " + regForm.foreignerNumber + "\n" +
           "- 담당자 이름: " + regForm.managerName + "\n" +
           "- 고객 UUID (clientId): " + (regForm.clientId || "신규 등록 (없음)") + "\n" +
-          "- 고객 일련번호 (serial): " + (regForm.serial || "신규 등록 (없음)") + "\n\n" +
+          "- 고객 일련번호 (serial): " + (regForm.serial || partialSerial || "신규 등록 (없음)") + "\n\n" +
+          (!regForm.clientId && partialClientId
+            ? "※ 고객 기본정보는 고유번호 #" + (partialSerial || '-') + "로 이미 등록되었습니다.\n   [저장]을 다시 누르면 새로 만들지 않고 이 고객에 이어서 저장됩니다.\n\n"
+            : "") +
           "이 팝업 내용을 캡처하거나 텍스트를 복사하여 개발자에게 전달해 주세요."
         );
         showToast(`Supabase 저장 실패: ${errMsg}`, 'error');
@@ -3111,7 +3182,7 @@ function App() {
                 onChangeRentFile={onChangeRentFile}
                 consultMemos={consultMemos}
                 setConsultMemos={setConsultMemos}
-                setCustomers={setCustomers}
+                setCustomers={updateCustomersLocally}
                 handleSaveConsultInfo={handleSaveConsultInfo}
                 targetYears={targetYears}
                 handleAddYear={handleAddYear}
@@ -3390,7 +3461,7 @@ function App() {
         isSuperAdmin={isSuperAdmin}
         initialKeyword={globalSearchInitialKeyword}
         onCustomerClaimed={(serial, newManagerName, targetCountry) => {
-          setCustomers(prev =>
+          updateCustomersLocally(prev =>
             prev.map(c =>
               c.id === serial
                 ? {
